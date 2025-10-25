@@ -1,0 +1,342 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Bảng Nhiệt độ & Độ ẩm – HiveMQ</title>
+  <style>
+    :root { font-family: system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, "Apple Color Emoji", "Segoe UI Emoji"; }
+    body { margin: 24px; background: #f8fafc; color: #0f172a; }
+    .card { background: white; border-radius: 14px; box-shadow: 0 8px 24px rgba(15,23,42,.06); padding: 20px; max-width: 1000px; margin: 0 auto; }
+    h1 { margin: 0 0 12px; font-size: 22px; }
+    .muted { color: #475569; font-size: 14px; }
+    .status { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; margin: 8px 0 16px; }
+    .dot { width: 10px; height: 10px; border-radius: 999px; background: #e2e8f0; }
+    .dot.ok { background: #16a34a; }
+    .dot.warn { background: #f59e0b; }
+    .dot.err { background: #ef4444; }
+    table { width: 100%; border-collapse: collapse; margin-top: 8px; background: white; }
+    th, td { padding: 12px 10px; border-bottom: 1px solid #e2e8f0; text-align: left; font-variant-numeric: tabular-nums; }
+    th { background: #f1f5f9; font-weight: 600; }
+    tbody tr:hover { background: #f8fafc; }
+    .rowcap { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; flex-wrap: wrap; }
+    .cfg { font-family: ui-monospace; font-size: 12px; background: #0f172a; color: #e2e8f0; border-radius: 10px; padding: 10px 12px; overflow: auto; }
+    .hint { font-size: 12px; color: #64748b; margin-top: 6px; }
+
+    .controls { display:flex; gap:8px; align-items:center; flex-wrap: wrap; }
+    button { border: 0; background: #0ea5e9; color: white; padding: 8px 12px; border-radius: 10px; cursor: pointer; font-weight: 600; }
+    button.ghost { background:#e2e8f0; color:#0f172a; }
+    button.danger { background:#ef4444; }
+    button:disabled { opacity: .6; cursor: not-allowed; }
+    .small { font-size: 12px; }
+
+    /* Badge trạng thái chung */
+    .badge { display:inline-flex; align-items:center; gap:6px; padding:6px 10px; border-radius: 999px; font-size: 12px; font-weight:600; background:#e2e8f0; color:#0f172a; margin-right:8px; }
+    .badge .led { width:8px; height:8px; border-radius:999px; background:#94a3b8; }
+    /* Relay badge */
+    .badge.on  { background:#dcfce7; color:#065f46; }
+    .badge.on  .led { background:#16a34a; }
+    .badge.off { background:#fee2e2; color:#7f1d1d; }
+    .badge.off .led { background:#ef4444; }
+    /* Door */
+    .badge.open   { background:#dbeafe; color:#1e3a8a; }
+    .badge.open .led { background:#3b82f6; }
+    .badge.closed { background:#e5e7eb; color:#111827; }
+    .badge.closed .led { background:#64748b; }
+
+    /* Lưới 4 relay */
+    .grid { display:grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap:10px; margin-top:10px; }
+    .relayCard { border:1px solid #e2e8f0; border-radius:12px; padding:12px; background:#fff; display:flex; flex-direction:column; gap:8px; }
+    .relayHead { display:flex; align-items:center; justify-content:space-between; }
+    .relayBtns { display:flex; gap:8px; flex-wrap:wrap; }
+    .kbar { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+  </style>
+  <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+</head>
+<body>
+  <div class="card">
+    <div class="rowcap">
+      <div>
+        <h1>Bảng Nhiệt độ & Độ ẩm</h1>
+
+        <!-- Door badge -->
+        <div id="doorBadge" class="badge" title="Trạng thái cửa">
+          <span class="led"></span><span id="doorText">Door: —</span>
+        </div>
+        <!-- Tổng hợp nhanh 4 relay -->
+        <div id="sumBadge" class="badge" title="Tổng hợp 4 relay">
+          <span class="led"></span><span id="sumText">Relays: —</span>
+        </div>
+      </div>
+
+      <div class="controls">
+        <span id="status" class="status"><span class="dot" id="dot"></span><span id="statusText">Đang khởi tạo…</span></span>
+        <button id="btnClear" type="button" class="ghost">Xoá bảng</button>
+        <div class="kbar">
+          <button id="allOn"  type="button" title='Gửi {"r1":1,"r2":1,"r3":1,"r4":1}'>All ON</button>
+          <button id="allOff" type="button" class="danger" title='Gửi {"r1":0,"r2":0,"r3":0,"r4":0}'>All OFF</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Lưới 4 relay -->
+    <div class="grid" id="relayGrid">
+      <!-- Mỗi ô relay sẽ được JS khởi tạo -->
+    </div>
+
+    <table id="dataTable" aria-label="Bảng nhiệt độ và độ ẩm" style="margin-top:14px">
+      <thead>
+        <tr>
+          <th>Nhiệt độ (°C)</th>
+          <th>Độ ẩm (%RH)</th>
+        </tr>
+      </thead>
+      <tbody id="tbody"></tbody>
+    </table>
+
+    <details style="margin-top:16px;">
+      <summary class="muted">Cấu hình kết nối (bấm mở)</summary>
+      <pre class="cfg" id="cfg"></pre>
+      <div class="hint small">Lưu ý: Không để user/pass thật trên web công khai. Hãy dùng user read-only hoặc backend.</div>
+    </details>
+  </div>
+
+<script>
+(function(){
+  // ==== MQTT CONFIG (giữ nguyên theo bản của bạn) ====
+  const HOST = 'dcede8aa2beb496b980ed91f6804346e.s1.eu.hivemq.cloud';
+  const PORT = 8884;              // TLS WebSocket
+  const PATH = '/mqtt';
+  const USERNAME = 'Huy-DTVT17B';
+  const PASSWORD = 'GiaHuy2008@';
+
+  // ==== TOPIC ====
+  const SUB_TOPIC   = 'coldroom/room1/DHT22'; // telemetry (temp/humi)
+  const STATE_TOPIC = 'coldroom/room1/out1';                  // nhận trạng thái {"relay":0|1,"door":0|1} hoặc {"r1":0|1,...} hoặc {"relays":[...]}
+  const PUB_TOPIC   = 'coldroom/room1/client1';               // gửi lệnh điều khiển từng relay: {"r1":0|1}, {"r2":0|1}, ...
+
+  // ==== UI refs ====
+  const cfgEl = document.getElementById('cfg');
+  const tbody = document.getElementById('tbody');
+  const statusText = document.getElementById('statusText');
+  const dot = document.getElementById('dot');
+  const btnClear = document.getElementById('btnClear');
+  const grid = document.getElementById('relayGrid');
+  const sumBadge = document.getElementById('sumBadge');
+  const sumText = document.getElementById('sumText');
+  const doorBadge = document.getElementById('doorBadge');
+  const doorText = document.getElementById('doorText');
+
+  // === Khởi tạo 4 thẻ relay ===
+  const relayKeys = ['r1','r2','r3','r4'];
+  const relayUI = {}; // map key -> { badgeEl, textEl, onBtn, offBtn, cardEl }
+  relayKeys.forEach((k, idx) => {
+    const n = idx+1;
+    const card = document.createElement('div');
+    card.className = 'relayCard';
+    card.innerHTML = `
+      <div class="relayHead">
+        <strong>Relay ${n}</strong>
+        <div id="${k}Badge" class="badge"><span class="led"></span><span id="${k}Text">${k.toUpperCase()}: —</span></div>
+      </div>
+      <div class="relayBtns">
+        <button id="${k}On"  type="button" title='Gửi {"${k}":1}'>ON</button>
+        <button id="${k}Off" type="button" class="danger" title='Gửi {"${k}":0}'>OFF</button>
+      </div>
+    `;
+    grid.appendChild(card);
+    relayUI[k] = {
+      cardEl: card,
+      badgeEl: card.querySelector('#'+k+'Badge'),
+      textEl:  card.querySelector('#'+k+'Text'),
+      onBtn:   card.querySelector('#'+k+'On'),
+      offBtn:  card.querySelector('#'+k+'Off'),
+    };
+  });
+
+  // Nút bảng
+  btnClear.addEventListener('click', () => { tbody.innerHTML = ''; });
+
+  // All ON/OFF
+  document.getElementById('allOn').addEventListener('click', () => publishMulti({r1:1,r2:1,r3:1,r4:1}));
+  document.getElementById('allOff').addEventListener('click', () => publishMulti({r1:0,r2:0,r3:0,r4:0}));
+
+  // Gán handler cho từng relay
+  relayKeys.forEach(k => {
+    relayUI[k].onBtn.addEventListener('click',  () => publishRelay(k, 1));
+    relayUI[k].offBtn.addEventListener('click', () => publishRelay(k, 0));
+  });
+
+  // ==== Hiển thị cấu hình ====
+  const maskPwd = PASSWORD.replace(/.(?=.{2}$)/g, '*');
+  const clientId = 'webapp-' + Math.random().toString(16).slice(2,8);
+  cfgEl.textContent = `Host: ${HOST}\nPort: ${PORT}\nPath: ${PATH}\nClientId: ${clientId}\nUsername: ${USERNAME}\nPassword: ${maskPwd}\nSubscribe: ${SUB_TOPIC}, ${STATE_TOPIC}\nPublish: ${PUB_TOPIC}`;
+
+  // ==== Trạng thái & tiện ích UI ====
+  function setStatus(text, cls){
+    statusText.textContent = text;
+    dot.className = 'dot ' + (cls || '');
+  }
+  function updateDoorBadge(val01){
+    const open = Number(val01) === 1;
+    doorBadge.classList.remove('open','closed');
+    doorBadge.classList.add(open ? 'open' : 'closed');
+    doorText.textContent = 'Door: ' + (open ? 'OPEN' : 'CLOSED');
+  }
+  function setRelayBadge(k, val01){
+    const on = Number(val01) === 1;
+    const ui = relayUI[k];
+    if(!ui) return;
+    ui.badgeEl.classList.remove('on','off');
+    ui.badgeEl.classList.add(on ? 'on' : 'off');
+    ui.textEl.textContent = k.toUpperCase() + ': ' + (on ? 'ON' : 'OFF');
+  }
+  function updateSumBadge(){
+    const states = relayKeys.map(k => {
+      const cls = relayUI[k].badgeEl.classList.contains('on') ? 1 :
+                  relayUI[k].badgeEl.classList.contains('off') ? 0 : null;
+      return cls;
+    });
+    const known = states.filter(v => v!==null);
+    if (known.length === 0) {
+      sumBadge.classList.remove('on','off');
+      sumText.textContent = 'Relays: —';
+      return;
+    }
+    const onCount = known.reduce((a,b)=>a+(b?1:0),0);
+    const allOn = onCount === known.length;
+    const allOff = onCount === 0;
+    sumBadge.classList.remove('on','off');
+    if (allOn) sumBadge.classList.add('on');
+    else if (allOff) sumBadge.classList.add('off');
+    sumText.textContent = `Relays: ${onCount}/${known.length} ON`;
+  }
+
+  // ==== MQTT connect ====
+  const url = `wss://${HOST}:${PORT}${PATH}`;
+  const options = {
+    clientId: 'webapp-' + Math.random().toString(16).slice(2),
+    username: USERNAME,
+    password: PASSWORD,
+    clean: true,
+    reconnectPeriod: 2000,
+    connectTimeout: 15000,
+    keepalive: 60,
+    protocolVersion: 4,
+  };
+
+  setStatus('Đang kết nối…', 'warn');
+  const client = mqtt.connect(url, options);
+
+  client.on('connect', () => {
+    setStatus('Đã kết nối', 'ok');
+    client.subscribe([SUB_TOPIC, STATE_TOPIC], { qos: 0 }, (err) => {
+      if (err) setStatus('Lỗi subscribe: ' + err.message, 'err');
+    });
+  });
+  client.on('reconnect', () => setStatus('Đang thử kết nối lại…', 'warn'));
+  client.on('close', () => setStatus('Mất kết nối', 'err'));
+  client.on('error', (err) => setStatus('Lỗi: ' + err.message, 'err'));
+
+  // ==== Publish helpers ====
+  function publishRelay(key, val){
+    const payload = JSON.stringify({ [key]: Number(val) });
+    if (client && client.connected){
+      client.publish(PUB_TOPIC, payload, { qos: 0, retain: false });
+      setStatus('Đã gửi ' + payload + ' → ' + PUB_TOPIC, 'ok');
+    } else {
+      setStatus('Chưa kết nối, không thể gửi', 'err');
+    }
+  }
+  function publishMulti(obj){ // {r1:0/1, r2:..., r3:..., r4:...}
+    const payload = JSON.stringify(obj);
+    if (client && client.connected){
+      client.publish(PUB_TOPIC, payload, { qos: 0, retain: false });
+      setStatus('Đã gửi ' + payload + ' → ' + PUB_TOPIC, 'ok');
+    } else {
+      setStatus('Chưa kết nối, không thể gửi', 'err');
+    }
+  }
+
+  // ==== Nhận message ====
+  client.on('message', (topic, payload) => {
+    const msg = payload.toString().trim();
+
+    if (topic === STATE_TOPIC) {
+      try {
+        const obj = JSON.parse(msg);
+
+        // 1) Tương thích bản cũ: {"relay":0|1}
+        if (obj.relay !== undefined) {
+          const v = obj.relay === true ? 1 : obj.relay === false ? 0 : Number(obj.relay);
+          if (v === 0 || v === 1) setRelayBadge('r1', v);
+        }
+
+        // 2) Dạng từng key riêng: {"r1":0|1, "r2":..., "r3":..., "r4":...}
+        relayKeys.forEach(k => {
+          if (obj[k] !== undefined) {
+            const v = obj[k] === true ? 1 : obj[k] === false ? 0 : Number(obj[k]);
+            if (v === 0 || v === 1) setRelayBadge(k, v);
+          }
+        });
+
+        // 3) Dạng mảng: {"relays":[1,0,1,0]} hoặc {"relayArray":[...]}
+        const arr = Array.isArray(obj.relays) ? obj.relays :
+                    Array.isArray(obj.relayArray) ? obj.relayArray : null;
+        if (arr && arr.length) {
+          for (let i=0;i<Math.min(arr.length, relayKeys.length);i++){
+            const v = arr[i] === true ? 1 : arr[i] === false ? 0 : Number(arr[i]);
+            if (v === 0 || v === 1) setRelayBadge(relayKeys[i], v);
+          }
+        }
+
+        // Door
+        if (obj.door !== undefined) {
+          const dv = obj.door === true ? 1 : obj.door === false ? 0 : Number(obj.door);
+          if (dv === 0 || dv === 1) updateDoorBadge(dv);
+        }
+
+        updateSumBadge();
+      } catch (e) {
+        console.warn('STATE JSON error:', msg);
+      }
+      return;
+    }
+
+    if (topic === SUB_TOPIC) {
+      let t = null, h = null;
+      try {
+        const obj = JSON.parse(msg);
+        t = obj.temp ?? obj.temperature ?? obj.T ?? null;
+        h = obj.humi ?? obj.humidity ?? obj.H ?? null;
+      } catch(_) {
+        const parts = msg.split(/[;,\s]+/).filter(Boolean);
+        if (parts.length >= 2) {
+          t = parseFloat(parts[0]);
+          h = parseFloat(parts[1]);
+        }
+      }
+      if (Number.isFinite(t) && Number.isFinite(h)) {
+        appendRow(t, h);
+      } else {
+        console.warn('Không phân tích được dữ liệu:', msg);
+      }
+    }
+  });
+
+  function appendRow(temp, humi) {
+    const tr = document.createElement('tr');
+    const tdT = document.createElement('td');
+    const tdH = document.createElement('td');
+    tdT.textContent = Number(temp).toFixed(1);
+    tdH.textContent = Number(humi).toFixed(1);
+    tr.appendChild(tdT);
+    tr.appendChild(tdH);
+    // giữ 1 dòng gần nhất (giống bản cũ)
+    tbody.insertBefore(tr, tbody.firstChild);
+    while (tbody.rows.length > 1) tbody.deleteRow(-1);
+  }
+})();
+</script>
+</body>
+</html>
